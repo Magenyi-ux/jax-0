@@ -1,0 +1,775 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Study Am — PWA STEM Assistant</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Crect rx='28' width='128' height='128' fill='%232563eb'/%3E%3Ctext x='50%' y='56%' text-anchor='middle' font-family='Arial' font-size='64' fill='white'%3ESA%3C/text%3E%3C/svg%3E">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjs@11.11.0/lib/browser/math.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            DEFAULT: '#2563eb',
+                            dark: '#3b82f6'
+                        },
+                        ok: {
+                            DEFAULT: '#16a34a',
+                            dark: '#22c55e'
+                        },
+                        warn: {
+                            DEFAULT: '#f59e0b',
+                            dark: '#fbbf24'
+                        },
+                        err: {
+                            DEFAULT: '#dc2626',
+                            dark: '#ef4444'
+                        },
+                        // Light mode
+                        bg: '#f6f7fb',
+                        fg: '#151618',
+                        muted: '#6b7280',
+                        card: '#ffffff',
+                        border: '#e5e7eb',
+                        // Dark mode
+                        'bg-dark': '#0f1115',
+                        'fg-dark': '#e5e7eb',
+                        'muted-dark': '#9ca3af',
+                        'card-dark': '#151a21',
+                        'border-dark': '#232833',
+                    }
+                }
+            }
+        }
+    </script>
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.3.1",
+        "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+        "@google/genai": "https://esm.sh/@google/genai@0.1.0"
+      }
+    }
+    </script>
+</head>
+<body class="bg-bg text-fg dark:bg-bg-dark dark:text-fg-dark transition-colors duration-200">
+    <div id="root"></div>
+
+    <script type="module">
+      // --- IMPORTS ---
+      import React, { useState, useEffect, useCallback, useRef } from 'react';
+      import ReactDOM from 'react-dom/client';
+      import { GoogleGenAI } from "@google/genai";
+
+      // --- CONFIG ---
+      // ⚠️ IMPORTANT: Replace with your actual Google Gemini API Key
+      const API_KEY = "YOUR_API_KEY_HERE"; 
+
+      // --- CONSTANTS ---
+      const MENU_ITEMS = [
+          { key: 'home', label: 'Home (AI)', icon: '🏠' },
+          { key: 'calc', label: 'Calculus', icon: '∫' },
+          { key: 'phys', label: 'Physics', icon: '⚙️' },
+          { key: 'chem', label: 'Chemistry', icon: '🧪' },
+          { key: 'math', label: 'Math', icon: '🧮' },
+          { key: 'settings', label: 'Settings', icon: '⚙️' },
+      ];
+
+      const ATOMIC_WEIGHTS = {
+        H:1.008, He:4.0026, Li:6.94, Be:9.0122, B:10.81, C:12.01, N:14.007, O:15.999, F:18.998, Ne:20.180,
+        Na:22.990, Mg:24.305, Al:26.982, Si:28.085, P:30.974, S:32.06, Cl:35.45, K:39.098, Ar:39.948, Ca:40.078,
+        Sc:44.956, Ti:47.867, V:50.942, Cr:51.996, Mn:54.938, Fe:55.845, Co:58.933, Ni:58.693, Cu:63.546, Zn:65.38,
+        Ga:69.723, Ge:72.630, As:74.922, Se:78.971, Br:79.904, Kr:83.798, Rb:85.468, Sr:87.62, Y:88.906, Zr:91.224,
+        Ag:107.868, Cd:112.41, I:126.904, Ba:137.327, Au:196.967, Hg:200.592, Pb:207.2, U:238.029
+      };
+
+      // --- STEM LOGIC ---
+      const formatResult = (s) => `✅ ${s}`;
+
+      const plotExprData = (exprStr) => {
+          const expr = math.parse(exprStr);
+          const xs = [], ys = [];
+          for (let x = -10; x <= 10; x += 0.1) {
+              let y = null;
+              try { y = expr.evaluate({ x }); } catch (e) { y = null; }
+              xs.push(x.toFixed(1));
+              ys.push(y);
+          }
+          return { xs, ys };
+      };
+
+      const derivativeSteps = (exprStr) => {
+          const steps = [];
+          steps.push(`Given f(x) = <code>${exprStr}</code>`);
+          try {
+              const derivative = math.derivative(exprStr, 'x');
+              steps.push(`Applying differentiation rules...`);
+              steps.push(formatResult(`The derivative is: f'(x) = <code>${derivative.toString()}</code>`));
+              return { ok: true, steps };
+          } catch (err) {
+              throw new Error(`Symbolic differentiation failed: ${err.message}`);
+          }
+      };
+
+      const integralPolySteps = (exprStr) => {
+          const steps = [];
+          steps.push(`Given f(x) = <code>${exprStr}</code>`);
+          steps.push("Applying power rule for integration: ∫ xⁿ dx = xⁿ⁺¹/(n+1)");
+          try {
+              const integral = math.integral(exprStr, 'x');
+              steps.push(formatResult(`The indefinite integral is: ∫f(x)dx = <code>${integral.toString()} + C</code>`));
+              return { ok: true, steps };
+          } catch (err) {
+              throw new Error(`Symbolic integration failed: ${err.message}`);
+          }
+      };
+
+      const numericDefiniteIntegral = (exprStr, a, b) => {
+          if (isNaN(a) || isNaN(b)) {
+              throw new Error("Please provide valid numeric bounds for a and b.");
+          }
+          const steps = [];
+          steps.push(`Computing definite integral of f(x) = <code>${exprStr}</code> from ${a} to ${b}.`);
+          steps.push("Using numerical approximation (Simpson's rule).");
+          try {
+              const f = (x) => math.evaluate(exprStr, { x });
+              const n = 500;
+              const h = (b - a) / n;
+              let sum = f(a) + f(b);
+              for (let i = 1; i < n; i++) {
+                  sum += f(a + i * h) * (i % 2 === 0 ? 2 : 4);
+              }
+              const result = (sum * h / 3).toFixed(5);
+              steps.push(formatResult(`Approximate value: <code>${result}</code>`));
+              return { ok: true, steps };
+          } catch (err) {
+              throw new Error(`Numerical integration failed: ${err.message}`);
+          }
+      };
+
+      const evaluatePhysics = (txt) => {
+          const steps = [];
+          let finalResult = null;
+          const parts = txt.split(';').map(s => s.trim()).filter(Boolean);
+          const scope = {};
+          for (const p of parts) {
+            if (p.includes('=')) {
+              const [lhs, rhs] = p.split('=').map(s => s.trim());
+              const val = math.evaluate(rhs, scope);
+              scope[lhs] = val;
+              steps.push(`Set <code>${lhs}</code> = ${val}`);
+            } else {
+              const val = math.evaluate(p, scope);
+              finalResult = formatResult(`Result: <code>${p}</code> = ${val}`);
+            }
+          }
+          return { steps, finalResult };
+      };
+
+      const parseFormula = (formula) => {
+          const counts = {};
+          const regex = /([A-Z][a-z]?)(\d*)/g;
+          let match;
+          while ((match = regex.exec(formula)) !== null) {
+              const element = match[1];
+              const count = match[2] ? parseInt(match[2], 10) : 1;
+              counts[element] = (counts[element] || 0) + count;
+          }
+          return counts;
+      };
+
+      const molarMass = (formula) => {
+          const counts = parseFormula(formula);
+          let totalMass = 0;
+          const detail = [];
+          for (const el in counts) {
+              if (!ATOMIC_WEIGHTS[el]) throw new Error(`Unknown element: ${el}`);
+              const weight = ATOMIC_WEIGHTS[el];
+              const count = counts[el];
+              const partMass = weight * count;
+              detail.push(`<code>${el}</code>: ${count} × ${weight.toFixed(3)} = ${partMass.toFixed(3)}`);
+              totalMass += partMass;
+          }
+          return { mass: totalMass, detail };
+      };
+      
+      const balanceReaction = (rxnStr) => {
+          if (!rxnStr.includes('->')) throw new Error("Reaction must include '->' arrow.");
+          const [reactantsStr, productsStr] = rxnStr.split('->');
+          const reactants = reactantsStr.split('+').map(s => s.trim()).filter(Boolean);
+          const products = productsStr.split('+').map(s => s.trim()).filter(Boolean);
+          
+          const elements = [...new Set([...reactants, ...products].flatMap(f => Object.keys(parseFormula(f))))];
+          const numSpecies = reactants.length + products.length;
+          
+          let matrix = elements.map(el => {
+              let row = new Array(numSpecies).fill(0);
+              reactants.forEach((r, i) => row[i] = parseFormula(r)[el] || 0);
+              products.forEach((p, i) => row[reactants.length + i] = -(parseFormula(p)[el] || 0));
+              return row;
+          });
+
+          try {
+              const nullspace = math.nullspace(matrix);
+              if (nullspace.length === 0) throw new Error("Could not find a solution.");
+
+              let solution = nullspace.map(row => Math.abs(row[0]));
+              
+              const fractions = solution.map(v => math.fraction(v));
+              const denominators = fractions.map(f => f.d);
+              const lcm = denominators.reduce((a, b) => math.lcm(a, b), 1);
+              
+              let coeffs = fractions.map(f => Math.round(f.n * (lcm / f.d)));
+              const gcd = coeffs.reduce((a, b) => math.gcd(a, b), coeffs[0]);
+              coeffs = coeffs.map(c => c / gcd);
+
+              const formatSide = (species, sideCoeffs) =>
+                  species.map((s, i) => (sideCoeffs[i] > 1 ? sideCoeffs[i] : '') + s).join(' + ');
+
+              const reactantCoeffs = coeffs.slice(0, reactants.length);
+              const productCoeffs = coeffs.slice(reactants.length);
+
+              return `${formatSide(reactants, reactantCoeffs)} -> ${formatSide(products, productCoeffs)}`;
+          } catch (e) {
+              throw new Error(`Balancing failed. Ensure the reaction is chemically possible. ${e.message}`);
+          }
+      };
+
+      const evaluateMath = (txt) => {
+          const result = math.evaluate(txt);
+          if (typeof result === 'object' && result.entries) {
+              return JSON.stringify(result.entries.map(e => e.toString()));
+          }
+          return result.toString();
+      };
+
+      // --- GEMINI SERVICE ---
+      let ai;
+      if (API_KEY && API_KEY !== "YOUR_API_KEY_HERE") {
+        try {
+            ai = new GoogleGenAI({ apiKey: API_KEY });
+        } catch (e) {
+            console.error("Failed to initialize GoogleGenAI:", e);
+        }
+      } else {
+          console.warn("API_KEY not set. AI features will be disabled.");
+      }
+
+      async function getAiResponse(prompt) {
+          if (!ai) {
+              throw new Error("Gemini AI client is not initialized. Please check your API key.");
+          }
+          
+          try {
+              const model = ai.getGenerativeModel({ model: "gemini-1.5-flash"});
+              const result = await model.generateContent({
+                  contents: [{ role: "user", parts: [{ text: prompt }] }],
+                  systemInstruction: {
+                      parts: [{ text: 'You are a helpful STEM tutor for a high school or early college student. Your tone is encouraging and clear. Show steps clearly and concisely. Use markdown for formatting, especially for math formulas (use ```math ... ``` blocks) and code. For complex equations, break them down.' }]
+                  },
+                  generationConfig: { temperature: 0.5, topP: 0.95 }
+              });
+              
+              const response = result.response;
+              let text = response.text();
+              
+              // Basic markdown-like replacement for presentation
+              text = text.replace(/```math\\n([\\s\\S]*?)```/g, '<div class="bg-gray-100 dark:bg-gray-800 p-2 my-2 rounded font-mono text-sm overflow-x-auto">$1</div>');
+              text = text.replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>');
+              text = text.replace(/\\*(.*?)\\*/g, '<em>$1</em>');
+              text = text.replace(/`([^`]+)`/g, '<code class="bg-gray-200 dark:bg-gray-700 rounded px-1 text-red-500">$1</code>');
+              text = text.replace(/\\n/g, '<br/>');
+
+              return text;
+
+          } catch (error) {
+              console.error("Gemini API call failed:", error);
+              if (error instanceof Error) {
+                  if (error.message.includes('API key not valid')) {
+                      throw new Error("The Gemini API key is invalid. Please check your configuration.");
+                  }
+                  throw new Error(`Failed to get response from AI: ${error.message}`);
+              }
+              throw new Error("An unknown error occurred while contacting the AI service.");
+          }
+      }
+
+
+      // --- APP COMPONENTS AND LOGIC ---
+      const Card = ({ children, className = '' }) => (
+        React.createElement('div', { className: `bg-card dark:bg-card-dark border border-border dark:border-border-dark rounded-2xl p-4 md:p-6 mb-4 ${className}` }, children)
+      );
+
+      const Bubble = ({ message }) => {
+        const baseClasses = 'max-w-full rounded-2xl px-4 py-2 break-words';
+        const typeClasses = {
+          user: 'bg-slate-600 text-white self-end',
+          ai: 'bg-brand dark:bg-brand-dark text-white self-start',
+          system: 'bg-sky-500 text-white self-start',
+          muted: 'bg-slate-200 dark:bg-slate-700 text-fg dark:text-fg-dark self-start',
+          ok: 'bg-ok dark:bg-ok-dark text-white self-start',
+          error: 'bg-err dark:bg-err-dark text-white self-start',
+        };
+        return React.createElement('div', { 
+          className: `${baseClasses} ${typeClasses[message.type]}`,
+          dangerouslySetInnerHTML: { __html: message.text }
+        });
+      };
+
+      const HomePage = () => {
+          const [input, setInput] = useState('');
+          const [history, setHistory] = useState([]);
+          const [isLoading, setIsLoading] = useState(false);
+          const [isOnline] = useOnlineStatus();
+
+          const handleSend = async () => {
+              if (!input.trim() || isLoading) return;
+              const userMessage = { type: 'user', text: `You: ${input}` };
+              setHistory(prev => [...prev, userMessage]);
+              setInput('');
+              setIsLoading(true);
+
+              if (!isOnline) {
+                   setHistory(prev => [...prev, { type: 'error', text: 'AI is unavailable offline. Please check your connection.' }]);
+                   setIsLoading(false);
+                   return;
+              }
+
+              try {
+                  const response = await getAiResponse(input);
+                  const aiMessage = { type: 'ai', text: response };
+                  setHistory(prev => [...prev, aiMessage]);
+              } catch (error) {
+                  const errorMessage = { type: 'error', text: `Error: ${error instanceof Error ? error.message : 'An unknown error occurred'}` };
+                  setHistory(prev => [...prev, errorMessage]);
+              } finally {
+                  setIsLoading(false);
+              }
+          };
+          
+          return React.createElement(Card, null,
+              React.createElement('h2', { className: "text-2xl font-bold mb-2" }, 'AI Chat'),
+              React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark mb-4" }, 'Your personal STEM tutor powered by Gemini. Ask anything!'),
+              React.createElement('div', { className: "flex flex-col gap-4" },
+                  React.createElement('textarea', { 
+                      value: input,
+                      onChange: e => setInput(e.target.value),
+                      placeholder: "Ask anything...",
+                      className: "w-full min-h-[100px] p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition",
+                      onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }
+                  }),
+                  React.createElement('div', { className: "flex gap-2" },
+                      React.createElement('button', { onClick: handleSend, disabled: isLoading || !isOnline, className: "flex-1 btn-primary" }, isLoading ? 'Thinking...' : 'Send'),
+                      React.createElement('button', { onClick: () => setHistory([]), className: "btn-secondary" }, 'Clear')
+                  ),
+                  React.createElement('div', { className: "flex flex-col gap-2 mt-4 min-h-[200px]" },
+                      history.map((msg, i) => React.createElement(Bubble, { key: i, message: msg }))
+                  ),
+                  !isOnline && React.createElement('div', { className: "text-sm text-warn-dark p-3 bg-warn/10 rounded-lg border border-warn/20 flex items-center gap-2" },
+                      React.createElement('svg', { xmlns: "http://www.w3.org/2000/svg", className: "h-5 w-5", viewBox: "0 0 20 20", fill: "currentColor" }, React.createElement('path', { fillRule: "evenodd", d: "M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.21 3.03-1.742 3.03H4.42c-1.532 0-2.492-1.696-1.742-3.03l5.58-9.92zM10 13a1 1 0 110-2 1 1 0 010 2zm-1-8a1 1 0 011-1h.01a1 1 0 110 2H10a1 1 0 01-1-1z", clipRule: "evenodd" })),
+                      'You are offline. AI features are disabled.'
+                  )
+              )
+          );
+      };
+
+      const CalculusPage = () => {
+          const [fx, setFx] = useState('x^3 - 2*x + 5');
+          const [a, setA] = useState('-2');
+          const [b, setB] = useState('2');
+          const [steps, setSteps] = useState([]);
+          const canvasRef = useRef(null);
+          const chartRef = useRef(null);
+          const { isDark } = useTheme();
+
+          const handlePlot = useCallback(() => {
+              if (!canvasRef.current || !fx) return;
+              try {
+                  const { xs, ys } = plotExprData(fx);
+                  const gridColor = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)';
+                  if (chartRef.current) chartRef.current.destroy();
+                  
+                  chartRef.current = new window.Chart(canvasRef.current, {
+                      type: 'line',
+                      data: {
+                          labels: xs,
+                          datasets: [{ label: 'f(x)', data: ys, borderColor: '#2563eb', borderWidth: 2, pointRadius: 0, tension: 0.1 }]
+                      },
+                      options: {
+                          responsive: true, maintainAspectRatio: false,
+                          scales: {
+                              x: { title: { display: true, text: 'x', color: isDark ? '#e5e7eb' : '#151618' }, ticks: { color: isDark ? '#9ca3af' : '#6b7280' }, grid: { color: gridColor } },
+                              y: { title: { display: true, text: 'f(x)', color: isDark ? '#e5e7eb' : '#151618' }, ticks: { color: isDark ? '#9ca3af' : '#6b7280' }, grid: { color: gridColor } }
+                          },
+                          plugins: { legend: { labels: { color: isDark ? '#e5e7eb' : '#151618' } } }
+                      }
+                  });
+                  setSteps([{ type: 'muted', text: 'Plotted f(x) from -10 to 10.' }]);
+              } catch (e) {
+                  setSteps([{ type: 'error', text: `Plot Error: ${e.message}` }]);
+              }
+          }, [fx, isDark]);
+
+          useEffect(() => {
+              handlePlot();
+          }, [handlePlot]);
+
+          const run = (solver, ...args) => {
+              try {
+                  const result = solver(fx, ...args);
+                  const bubbles = result.steps.map((s, i) => ({
+                      type: (i === result.steps.length - 1 && result.ok) ? 'ok' : 'system',
+                      text: s
+                  }));
+                  setSteps(bubbles);
+              } catch (e) {
+                  setSteps([{ type: 'error', text: e.message }]);
+              }
+          };
+          
+          return React.createElement(Card, null,
+            React.createElement('h2', { className: "text-2xl font-bold mb-2" }, 'Calculus Solver'),
+            React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark mb-4" }, 'Enter a function of x. Example: ', React.createElement('code', null, 'sin(x) + x^2')),
+            React.createElement('div', { className: "grid grid-cols-1 md:grid-cols-3 gap-4 mb-4" },
+                React.createElement('textarea', { value: fx, onChange: e => setFx(e.target.value), placeholder: "f(x) = ", className: "md:col-span-3 w-full p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition" }),
+                React.createElement('input', { value: a, onChange: e => setA(e.target.value), placeholder: "Lower bound a", className: "w-full p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition" }),
+                React.createElement('input', { value: b, onChange: e => setB(e.target.value), placeholder: "Upper bound b", className: "w-full p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition" })
+            ),
+            React.createElement('div', { className: "flex flex-wrap gap-2 mb-4" },
+                React.createElement('button', { onClick: () => run(derivativeSteps), className: "btn-primary" }, 'Derivative'),
+                React.createElement('button', { onClick: () => run(integralPolySteps), className: "btn-primary" }, 'Indefinite Integral'),
+                React.createElement('button', { onClick: () => run(numericDefiniteIntegral, parseFloat(a), parseFloat(b)), className: "btn-primary" }, 'Definite Integral'),
+                React.createElement('button', { onClick: handlePlot, className: "btn-secondary" }, 'Plot f(x)')
+            ),
+            React.createElement('div', { className: "flex flex-col gap-2 my-4" },
+                steps.map((msg, i) => React.createElement(Bubble, { key: i, message: msg }))
+            ),
+            React.createElement('div', { className: "h-80 relative" }, React.createElement('canvas', { ref: canvasRef }))
+          );
+      };
+
+      const PhysicsPage = () => {
+          const [input, setInput] = useState('u=10; a=2; t=3; u*t + 0.5*a*t^2');
+          const [steps, setSteps] = useState([]);
+          
+          const handleSolve = () => {
+              try {
+                  const { steps: resultSteps, finalResult } = evaluatePhysics(input);
+                  const bubbles = resultSteps.map(s => ({ type: 'system', text: s }));
+                  if(finalResult) bubbles.push({type: 'ok', text: finalResult});
+                  setSteps(bubbles);
+              } catch (e) {
+                  setSteps([{ type: 'error', text: e.message }]);
+              }
+          }
+          
+          return React.createElement(Card, null,
+              React.createElement('h2', { className: "text-2xl font-bold mb-2" }, "Physics Solver"),
+              React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark mb-4" }, "Enter numeric formulas. e.g. ", React.createElement('code', null, "F=m*a; m=2; a=4; F")),
+              React.createElement('textarea', { value: input, onChange: e => setInput(e.target.value), className: "w-full min-h-[100px] p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition mb-4" }),
+              React.createElement('button', { onClick: handleSolve, className: "btn-primary w-full" }, "Solve"),
+              React.createElement('div', { className: "flex flex-col gap-2 mt-4" },
+                  steps.map((msg, i) => React.createElement(Bubble, { key: i, message: msg }))
+              )
+          );
+      };
+
+      const ChemistryPage = () => {
+          const [input, setInput] = useState('H2 + O2 -> H2O');
+          const [steps, setSteps] = useState([]);
+
+          const handleMolarMass = () => {
+              try {
+                  const { mass, detail } = molarMass(input);
+                  const bubbles = detail.map(d => ({ type: 'system', text: d }));
+                  bubbles.push({ type: 'ok', text: `Molar Mass: ${mass.toFixed(3)} g/mol` });
+                  setSteps(bubbles);
+              } catch (e) {
+                  setSteps([{ type: 'error', text: `Error: ${e.message}` }]);
+              }
+          };
+
+          const handleBalance = () => {
+              try {
+                  const balancedEquation = balanceReaction(input);
+                  setSteps([{ type: 'ok', text: `Balanced: ${balancedEquation}` }]);
+              } catch (e) {
+                  setSteps([{ type: 'error', text: `Error: ${e.message}` }]);
+              }
+          };
+          
+          return React.createElement(Card, null,
+              React.createElement('h2', { className: "text-2xl font-bold mb-2" }, "Chemistry Solver"),
+              React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark mb-4", dangerouslySetInnerHTML: { __html: "<b>Molar Mass:</b> e.g. <code>H2O</code>, <code>C6H12O6</code><br/><b>Balance Reaction:</b> e.g. <code>H2 + O2 -> H2O</code>" } }),
+              React.createElement('input', { value: input, onChange: e => setInput(e.target.value), className: "w-full p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition mb-4" }),
+              React.createElement('div', { className: "flex gap-2" },
+                  React.createElement('button', { onClick: handleMolarMass, className: "btn-primary flex-1" }, "Molar Mass"),
+                  React.createElement('button', { onClick: handleBalance, className: "btn-primary flex-1" }, "Balance Reaction")
+              ),
+              React.createElement('div', { className: "flex flex-col gap-2 mt-4" },
+                  steps.map((msg, i) => React.createElement(Bubble, { key: i, message: msg }))
+              )
+          );
+      };
+
+      const MathPage = () => {
+          const [input, setInput] = useState('solve(x^2-5x+6=0, x)');
+          const [result, setResult] = useState(null);
+          
+          const handleSolve = () => {
+              try {
+                  const solution = evaluateMath(input);
+                  setResult({ type: 'ok', text: `Result: ${solution}` });
+              } catch (e) {
+                  setResult({ type: 'error', text: `Error: ${e.message}` });
+              }
+          };
+
+          return React.createElement(Card, null,
+              React.createElement('h2', { className: "text-2xl font-bold mb-2" }, "Math Solver"),
+              React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark mb-4" }, "e.g. ", React.createElement('code', null, "2+3*4"), ", ", React.createElement('code', null, "solve(2x+3=11, x)")),
+              React.createElement('textarea', { value: input, onChange: e => setInput(e.target.value), className: "w-full min-h-[100px] p-3 bg-bg dark:bg-bg-dark border border-border dark:border-border-dark rounded-xl focus:ring-2 focus:ring-brand dark:focus:ring-brand-dark outline-none transition mb-4" }),
+              React.createElement('button', { onClick: handleSolve, className: "btn-primary w-full" }, "Solve"),
+              React.createElement('div', { className: "flex flex-col gap-2 mt-4" },
+                  result && React.createElement(Bubble, { message: result })
+              )
+          );
+      };
+
+      const SettingsPage = () => {
+          const { isDark, toggleTheme } = useTheme();
+
+          const handleClear = () => {
+              if (window.confirm('This will clear all data. Are you sure?')) {
+                  // A simple way to clear state in a single-page app without complex state management
+                  window.location.reload(); 
+              }
+          };
+
+          return React.createElement(Card, null,
+              React.createElement('h2', { className: "text-2xl font-bold mb-2" }, "Settings"),
+              React.createElement('div', { className: 'flex flex-col gap-4' },
+                  React.createElement('div', { className: "flex items-center justify-between bg-bg dark:bg-bg-dark p-4 rounded-lg" },
+                      React.createElement('div', null,
+                          React.createElement('h3', { className: "font-semibold" }, "Theme"),
+                          React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark" }, "Switch between light and dark mode.")
+                      ),
+                      React.createElement('label', { className: "relative inline-flex items-center cursor-pointer" },
+                          React.createElement('input', { type: "checkbox", checked: isDark, onChange: toggleTheme, className: "sr-only peer" }),
+                          React.createElement('div', { className: "w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-brand-dark rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-brand" })
+                      )
+                  ),
+                   React.createElement('div', { className: "flex items-center justify-between bg-bg dark:bg-bg-dark p-4 rounded-lg" },
+                      React.createElement('div', null,
+                          React.createElement('h3', { className: "font-semibold" }, "Clear All Data"),
+                          React.createElement('p', { className: "text-sm text-muted dark:text-muted-dark" }, "Resets all inputs and results.")
+                      ),
+                      React.createElement('button', { onClick: handleClear, className: "bg-err dark:bg-err-dark text-white font-semibold py-2 px-4 rounded-xl hover:opacity-90 transition" }, "Clear Data")
+                  )
+              )
+          );
+      };
+
+      const useTheme = () => {
+          const [isDark, setIsDark] = useState(() => localStorage.getItem('studyam-theme') === 'dark');
+
+          useEffect(() => {
+              if (isDark) {
+                  document.documentElement.classList.add('dark');
+                  localStorage.setItem('studyam-theme', 'dark');
+              } else {
+                  document.documentElement.classList.remove('dark');
+                  localStorage.setItem('studyam-theme', 'light');
+              }
+          }, [isDark]);
+
+          const toggleTheme = () => setIsDark(prev => !prev);
+          return { isDark, toggleTheme };
+      };
+
+      const useOnlineStatus = () => {
+          const [isOnline, setIsOnline] = useState(navigator.onLine);
+          useEffect(() => {
+              const goOnline = () => setIsOnline(true);
+              const goOffline = () => setIsOnline(false);
+              window.addEventListener('online', goOnline);
+              window.addEventListener('offline', goOffline);
+              return () => {
+                  window.removeEventListener('online', goOnline);
+                  window.removeEventListener('offline', goOffline);
+              };
+          }, []);
+          return [isOnline];
+      };
+
+      const usePwa = () => {
+          useEffect(() => {
+            if ('serviceWorker' in navigator) {
+              const swContent = `
+                  const CACHE = 'studyam-cache-v1';
+                  const ASSETS = [
+                    '/',
+                    'https://cdn.tailwindcss.com',
+                    'https://cdn.jsdelivr.net/npm/mathjs@11.11.0/lib/browser/math.js',
+                    'https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js'
+                  ];
+
+                  self.addEventListener('install', e => {
+                    e.waitUntil(
+                      caches.open(CACHE).then(cache => {
+                        console.log('Service Worker: Caching app shell');
+                        const requests = ASSETS.map(url => new Request(url, { mode: 'no-cors' }));
+                        return cache.addAll(requests).catch(error => {
+                          console.error('Failed to cache assets during install:', error);
+                        });
+                      })
+                    );
+                    self.skipWaiting();
+                  });
+
+                  self.addEventListener('activate', e => {
+                    e.waitUntil(
+                      caches.keys().then(keys => {
+                        return Promise.all(
+                          keys.filter(k => k !== CACHE).map(k => caches.delete(k))
+                        );
+                      })
+                    );
+                    self.clients.claim();
+                  });
+
+                  self.addEventListener('fetch', e => {
+                    e.respondWith(
+                      caches.match(e.request).then(response => {
+                        return response || fetch(e.request).then(fetchResponse => {
+                            // Cache new assets on the fly
+                            return caches.open(CACHE).then(cache => {
+                                cache.put(e.request, fetchResponse.clone());
+                                return fetchResponse;
+                            });
+                        });
+                      })
+                    );
+                  });
+              `;
+              
+              const swBlob = new Blob([swContent], { type: 'application/javascript' });
+              const swUrl = URL.createObjectURL(swBlob);
+
+              window.addEventListener('load', () => {
+                navigator.serviceWorker.register(swUrl)
+                  .then(registration => {
+                    console.log('Service Worker registered successfully:', registration);
+                  })
+                  .catch(error => {
+                    console.error('Service Worker registration failed:', error);
+                  });
+              });
+            }
+          }, []);
+      };
+
+      function App() {
+          const [activePage, setActivePage] = useState('home');
+          const [isDrawerOpen, setDrawerOpen] = useState(false);
+          const [isFabOpen, setFabOpen] = useState(false);
+          const [isOnline] = useOnlineStatus();
+          usePwa();
+          useTheme();
+
+          useEffect(() => {
+              const splash = document.getElementById('splash');
+              if (splash) {
+              setTimeout(() => {
+                  splash.style.opacity = '0';
+                  setTimeout(() => { splash.style.display = 'none'; }, 700);
+              }, 900);
+              }
+          }, []);
+
+          const renderPage = () => {
+              switch (activePage) {
+                  case 'home': return React.createElement(HomePage);
+                  case 'calc': return React.createElement(CalculusPage);
+                  case 'phys': return React.createElement(PhysicsPage);
+                  case 'chem': return React.createElement(ChemistryPage);
+                  case 'math': return React.createElement(MathPage);
+                  case 'settings': return React.createElement(SettingsPage);
+                  default: return React.createElement(HomePage);
+              }
+          };
+
+          return React.createElement('div', { className: "min-h-screen flex flex-col" },
+              React.createElement('div', { id: "splash", className: "fixed inset-0 bg-brand flex items-center justify-center text-white text-3xl font-bold z-[9999] transition-opacity duration-700 ease-out opacity-100" }, "Study Am"),
+              
+              React.createElement('header', { className: "fixed top-0 left-0 right-0 h-16 flex items-center justify-between px-4 bg-card/80 dark:bg-card-dark/80 backdrop-blur-sm border-b border-border dark:border-border-dark z-40" },
+                  React.createElement('button', { onClick: () => setDrawerOpen(!isDrawerOpen), className: "p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700" },
+                      React.createElement('svg', { xmlns: "http://www.w3.org/2000/svg", className: "h-6 w-6", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor" }, React.createElement('path', { strokeLinecap: "round", strokeLinejoin: "round", strokeWidth: 2, d: "M4 6h16M4 12h16M4 18h16" }))
+                  ),
+                  React.createElement('div', { className: "text-xl font-bold" }, "Study Am"),
+                  React.createElement('div', { className: `text-xs px-3 py-1 rounded-full border ${isOnline ? 'border-ok/50 text-ok-dark' : 'border-warn/50 text-warn-dark'}` }, isOnline ? "Online" : "Offline")
+              ),
+
+              React.createElement('aside', { className: `fixed top-16 left-0 bottom-0 w-72 bg-card dark:bg-card-dark border-r border-border dark:border-border-dark z-30 transform transition-transform duration-300 ${isDrawerOpen ? 'translate-x-0' : '-translate-x-full'}` },
+                  React.createElement('nav', { className: "p-4" },
+                      React.createElement('ul', { className: "space-y-2" },
+                          MENU_ITEMS.map(item =>
+                              React.createElement('li', { key: item.key },
+                                  React.createElement('a', { href: "#", onClick: (e) => { e.preventDefault(); setActivePage(item.key); setDrawerOpen(false); }, className: `flex items-center gap-3 p-3 rounded-lg transition-colors ${activePage === item.key ? 'bg-brand/10 text-brand dark:text-brand-dark' : 'hover:bg-gray-100 dark:hover:bg-gray-800'}` },
+                                      React.createElement('span', { className: "text-xl" }, item.icon),
+                                      React.createElement('span', { className: "font-semibold" }, item.label)
+                                  )
+                              )
+                          )
+                      )
+                  )
+              ),
+              React.createElement('div', { onClick: () => setDrawerOpen(false), className: `fixed inset-0 bg-black/30 z-20 transition-opacity ${isDrawerOpen ? 'opacity-100 visible' : 'opacity-0 invisible'}`}),
+
+              React.createElement('main', { className: "flex-grow pt-20 pb-16 px-4 max-w-4xl mx-auto w-full" },
+                  renderPage()
+              ),
+              
+              React.createElement('div', { className: "fixed right-4 bottom-20 z-40" },
+                  React.createElement('div', { className: `transform transition-all duration-300 ${isFabOpen ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}` },
+                      React.createElement(Card, { className: "w-80" },
+                          React.createElement('p', { className: "text-sm font-semibold mb-2" }, "Quick Tips"),
+                          React.createElement('div', { className: "flex flex-col gap-2" },
+                              React.createElement(Bubble, { message: { type: 'system', text: 'Calculus: <code>x^3-4x+1</code>' } }),
+                              React.createElement(Bubble, { message: { type: 'ai', text: 'Physics: <code>u=5;a=1.2;u*t</code>' } }),
+                              React.createElement(Bubble, { message: { type: 'system', text: 'Chem: <code>H2+O2->H2O</code>' } }),
+                              React.createElement(Bubble, { message: { type: 'ai', text: 'Math: <code>solve(2x+3=11,x)</code>' } })
+                          )
+                      )
+                  )
+              ),
+              React.createElement('button', { onClick: () => setFabOpen(!isFabOpen), className: "fixed right-4 bottom-4 w-14 h-14 bg-brand dark:bg-brand-dark rounded-full text-white shadow-lg flex items-center justify-center text-2xl font-bold z-40 transform hover:scale-105 transition-transform" }, "..."),
+
+              React.createElement('footer', { className: "fixed bottom-0 left-0 right-0 h-10 flex items-center justify-center text-xs text-muted dark:text-muted-dark bg-card dark:bg-card-dark border-t border-border dark:border-border-dark" }, "Study Am — PWA STEM Assistant"),
+              
+              React.createElement('style', null, `
+                  .btn-primary { 
+                      @apply bg-brand dark:bg-brand-dark text-white font-semibold py-2 px-4 rounded-xl hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed;
+                  }
+                  .btn-secondary {
+                      @apply bg-transparent border border-border dark:border-border-dark text-fg dark:text-fg-dark font-semibold py-2 px-4 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition;
+                  }
+              `)
+          );
+      }
+
+      const rootElement = document.getElementById('root');
+      if (!rootElement) {
+        throw new Error("Could not find root element to mount to");
+      }
+      const root = ReactDOM.createRoot(rootElement);
+      root.render(React.createElement(React.StrictMode, null, React.createElement(App)));
+    </script>
+</body>
+</html>
